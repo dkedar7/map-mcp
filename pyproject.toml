@@ -1,6 +1,6 @@
 [project]
 name = "map-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Drive and perceive an existing live MapLibre GL map from an AI agent (MCP) or a human CLI — no test code, no browser automation."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,7 +19,7 @@ classifiers = [
 ]
 dependencies = [
     "fastmcp>=3,<4",
-    "websockets>=12",
+    "websockets>=15",
 ]
 
 [project.urls]

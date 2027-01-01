@@ -7,4 +7,4 @@ can too (parity by construction). v1 is MapLibre-only and drives *existing* maps
 generate maps.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

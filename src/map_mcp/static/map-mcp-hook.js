@@ -3,7 +3,7 @@
  *
  * Add this file to your page and register your map:
  *
- *   <script src="map-mcp-hook.js"></script>
+ *   <script src="http://127.0.0.1:8765/map-mcp-hook.js"></script>
  *   <script>
  *     mapMcp.register(map, { url: "ws://127.0.0.1:8765", token: "PASTE_TOKEN" });
  *   </script>
@@ -11,7 +11,7 @@
  * The hook connects out to the bridge, presents the token (see snippet.md), and answers
  * requests by calling the map's own JS API. Vanilla JS, no build step. Drives an EXISTING
  * map — it never creates one. An unknown method returns an error reply; the hook never throws
- * across the socket.
+ * across the socket. If the bridge is not running yet, or restarts, the hook keeps retrying.
  *
  * Note: `screenshot` needs the map created with `preserveDrawingBuffer: true`, or a WebGL
  * canvas reads back blank. See snippet.md.
@@ -104,6 +104,25 @@
     },
   };
 
+  // These read what is drawn, so they wait for the map to finish redrawing after a move, a
+  // layer change or a tile load. Otherwise a query right after set_view sees the old frame.
+  var READS_DRAWN_MAP = {
+    query_rendered_features: true, get_features_at: true, click_at: true, screenshot: true,
+  };
+  var SETTLE_MS = 4000; // a hidden tab may never redraw: answer anyway, marked `stale`
+
+  function _whenSettled(map, done) {
+    if (map.loaded() && !map.isMoving()) return done(false);
+    var timer = setTimeout(function () { finish(true); }, SETTLE_MS);
+    function onIdle() { finish(false); }
+    function finish(stale) {
+      clearTimeout(timer);
+      map.off("idle", onIdle);
+      done(stale);
+    }
+    map.on("idle", onIdle);
+  }
+
   // --- helpers --------------------------------------------------------------
   function _lngLat(p) {
     if (!p || !p.point) throw new Error("expected params.point as [lng, lat]");
@@ -142,34 +161,60 @@
   function register(map, opts) {
     opts = opts || {};
     var url = opts.url || "ws://127.0.0.1:8765";
-    var ws = new WebSocket(url);
+    var ws, timer, delay, closed = false;
 
-    ws.onopen = function () {
-      // U6: present the per-session token before commands are accepted.
-      if (opts.token) ws.send(JSON.stringify({ type: "hello", token: opts.token }));
-    };
+    function connect() {
+      ws = new WebSocket(url);
+      _wire(ws);
+    }
 
-    ws.onmessage = function (ev) {
-      var req;
-      try { req = JSON.parse(ev.data); } catch (e) { return; }
-      if (!req || req.id == null) return;
-      var reply = { id: req.id, ok: true, result: null };
-      try {
-        var handler = HANDLERS[req.method];
-        if (!handler) {
-          reply.ok = false;
-          reply.error = "unknown method: " + req.method;
+    function _wire(ws) {
+      ws.onopen = function () {
+        delay = 500;
+        // U6: present the token before commands are accepted.
+        if (opts.token) ws.send(JSON.stringify({ type: "hello", token: opts.token }));
+      };
+
+      ws.onmessage = function (ev) {
+        var req;
+        try { req = JSON.parse(ev.data); } catch (e) { return; }
+        if (!req || req.id == null) return;
+        if (READS_DRAWN_MAP[req.method]) {
+          _whenSettled(map, function (stale) { answer(req, stale); });
         } else {
-          reply.result = handler(map, req.params || {});
+          answer(req, false);
         }
-      } catch (e) {
-        reply.ok = false;
-        reply.error = String(e && e.message ? e.message : e);
-      }
-      ws.send(JSON.stringify(reply));
-    };
+      };
 
-    return ws;
+      function answer(req, stale) {
+        var reply = { id: req.id, ok: true, result: null };
+        try {
+          var handler = HANDLERS[req.method];
+          if (!handler) throw new Error("unknown method: " + req.method);
+          reply.result = handler(map, req.params || {});
+          if (stale) reply.result.stale = true;
+        } catch (e) {
+          reply = { id: req.id, ok: false, error: String(e && e.message ? e.message : e) };
+        }
+        if (ws.readyState === 1) ws.send(JSON.stringify(reply));
+      }
+
+      ws.onclose = function (ev) {
+        if (closed) return;
+        if (ev.code === 4001) {
+          console.error("map-mcp: the bridge refused this token. Run `map-mcp snippet` for the current one.");
+          return;
+        }
+        timer = setTimeout(connect, delay);
+        delay = Math.min(delay * 2, 4000);
+      };
+    }
+
+    delay = 500;
+    connect();
+    return {
+      close: function () { closed = true; clearTimeout(timer); ws.close(); },
+    };
   }
 
   global.mapMcp = { register: register, _handlers: HANDLERS };

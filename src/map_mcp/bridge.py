@@ -3,7 +3,7 @@
 ``call(method, params)`` sends a request to the connected hook and blocks until the matching
 reply arrives (correlated by id). The correlation logic is synchronous and unit-testable
 without a socket — feed replies via ``_on_message``. The live WebSocket server is gated on the
-``websockets`` library, binds loopback only, and (with U6) requires a per-session token.
+``websockets`` library, binds loopback only, and requires a token.
 
 Sync-over-async: the ws server runs in a daemon thread with its own event loop; ``call`` (on
 the MCP/CLI thread) waits on a threading event the receive coroutine sets. This keeps core-ops
@@ -14,9 +14,28 @@ from __future__ import annotations
 
 import secrets
 import threading
+from importlib.resources import files
 from typing import Any, Callable, Optional
 
-from .protocol import decode, encode, make_request
+from .protocol import decode, encode, make_request, make_response
+
+MAX_FRAME = 64 * 1024 * 1024  # a screenshot of a large map exceeds the library's 1 MiB default
+
+# Files the bridge port also serves over plain HTTP, so a page can load the hook from the
+# running process. Nothing secret is served; the token is never in these responses.
+STATIC = {
+    "/map-mcp-hook.js": ("map-mcp-hook.js", "text/javascript; charset=utf-8"),
+    "/demo": ("demo.html", "text/html; charset=utf-8"),
+}
+
+
+def static_file(path: str) -> Optional[tuple[bytes, str]]:
+    """(body, content type) for a served path, or None."""
+    entry = STATIC.get(path.split("?", 1)[0])
+    if entry is None:
+        return None
+    name, content_type = entry
+    return (files("map_mcp") / "static" / name).read_bytes(), content_type
 
 
 class BridgeError(RuntimeError):
@@ -134,13 +153,28 @@ class Bridge:
             pend.error = msg.get("error") or "unknown error from hook"
         pend.event.set()
 
+    def _relay(self, text: str) -> str:
+        """Answer one request from another local map-mcp process (see ``remote.py``)."""
+        try:
+            req = decode(text)
+        except Exception:
+            return encode(make_response(None, error="bad request"))
+        rid, method = req.get("id"), req.get("method")
+        if method == "bridge_status":
+            return encode(make_response(rid, result={"connected": self.connected}))
+        try:
+            return encode(make_response(rid, result=self.call(method, req.get("params"))))
+        except (BridgeError, ValueError) as e:
+            return encode(make_response(rid, error=str(e)))
+
     # ------------------------------------------------------------- live server
     def serve_ws(self, host: str = "127.0.0.1", port: int = 8765,
                  token: Optional[str] = None) -> None:
         """Start the loopback WebSocket server in a daemon thread (non-blocking).
 
-        Gated on ``websockets``. Binds loopback only. The token handshake is layered in U6;
-        v1 here wires connect -> sender, and routes inbound frames to ``_on_message``.
+        Gated on ``websockets``. Binds loopback only. A connection presents the token, then is
+        either the map's hook or (``role: client``) another map-mcp process to relay for.
+        Plain HTTP requests get the hook script and demo page.
         """
         if not ws_available():
             raise BridgeError("websockets not installed — `pip install map-mcp` includes it")
@@ -150,11 +184,26 @@ class Bridge:
         import asyncio
 
         import websockets
+        from websockets.datastructures import Headers
+        from websockets.http11 import Response
 
         loop = asyncio.new_event_loop()
         self._loop = loop
         ready = threading.Event()
         startup: dict[str, BaseException] = {}
+
+        def process_request(connection, request):
+            if request.headers.get("Upgrade", "").lower() == "websocket":
+                return None  # carry on with the WebSocket handshake
+            found = static_file(request.path)
+            status, reason = (200, "OK") if found else (404, "Not Found")
+            body, content_type = found or (b"not found\n", "text/plain; charset=utf-8")
+            return Response(status, reason, Headers({
+                "Content-Type": content_type,
+                "Content-Length": str(len(body)),
+                "Cache-Control": "no-store",
+                "Connection": "close",
+            }), body)
 
         async def handler(ws):
             # Token handshake (local-only security): require a valid hello before accepting
@@ -167,6 +216,10 @@ class Bridge:
                 if not authenticate(first, token):
                     await ws.close(code=4001, reason="bad token")
                     return
+                if decode(first).get("role") == "client":
+                    async for message in ws:
+                        await ws.send(await loop.run_in_executor(None, self._relay, message))
+                    return
             send = lambda text: asyncio.run_coroutine_threadsafe(ws.send(text), loop)
             self.attach_sender(send)
             try:
@@ -176,7 +229,8 @@ class Bridge:
                 self.detach(send)  # identity-guarded: only clears if still the current sender
 
         async def main():
-            async with websockets.serve(handler, host, port) as server:
+            async with websockets.serve(handler, host, port, max_size=MAX_FRAME,
+                                        process_request=process_request) as server:
                 try:
                     self.port = server.sockets[0].getsockname()[1]
                 except Exception:

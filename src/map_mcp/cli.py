@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import secrets
 import sys
 import time
 from typing import Any, Optional
 
 from .bridge import Bridge, BridgeError
 from .coreops import OP_NAMES, CoreOps
+from .remote import RemoteBridge
+from .token import load_token, new_token
 
 
 def _force_utf8_output() -> None:
@@ -44,19 +45,20 @@ def _snippet(ws_port: int, token: str) -> str:
     url = f"ws://127.0.0.1:{ws_port}"
     return (
         "Add this to your MapLibre page (the map is your existing maplibregl.Map):\n"
-        '  <script src="map-mcp-hook.js"></script>\n'
+        f'  <script src="http://127.0.0.1:{ws_port}/map-mcp-hook.js"></script>\n'
         "  <script>\n"
         f'    mapMcp.register(map, {{ url: "{url}", token: "{token}" }});\n'
         "  </script>\n"
-        f"  bridge: {url}   token: {token}"
+        f"Or try the demo map: http://127.0.0.1:{ws_port}/demo#token={token}\n"
+        "The token stays the same between runs. Keep it private: it lets a page drive your map."
     )
 
 
 # --------------------------------------------------------------------- commands
-def _start_bridge(ws_port: int) -> tuple[Bridge, str]:
-    """Start the loopback bridge with a fresh per-session token. Raises BridgeError on
-    startup failure (e.g. port in use). Shared by serve and call."""
-    token = secrets.token_urlsafe(16)
+def _start_bridge(ws_port: int, explicit_token: Optional[str] = None) -> tuple[Bridge, str]:
+    """Start the loopback bridge with the user's token. Raises BridgeError on startup
+    failure (e.g. port in use)."""
+    token = load_token(explicit_token)
     bridge = Bridge()
     bridge.serve_ws(host="127.0.0.1", port=ws_port, token=token)
     return bridge, token
@@ -70,7 +72,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print(str(e), file=sys.stderr)
         return 1
     try:
-        bridge, token = _start_bridge(args.ws_port)
+        bridge, token = _start_bridge(args.ws_port, args.token)
     except Exception as e:
         print(f"could not start the map bridge: {e}", file=sys.stderr)
         return 1
@@ -83,7 +85,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _wait_for_map(bridge: Bridge, timeout: float) -> bool:
+def cmd_snippet(args: argparse.Namespace) -> int:
+    token = new_token() if args.new_token else load_token(args.token)
+    print(_snippet(args.ws_port, token))
+    return 0
+
+
+def _wait_for_map(bridge: Any, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if bridge.connected:
@@ -99,11 +107,17 @@ def cmd_call(args: argparse.Namespace) -> int:
         print(f"bad --params JSON: {e}", file=sys.stderr)
         return 1
     try:
-        bridge, token = _start_bridge(args.ws_port)
-    except Exception as e:
-        print(f"could not start the map bridge: {e}", file=sys.stderr)
-        return 1
-    print(_snippet(bridge.port, token), file=sys.stderr)
+        bridge, token = _start_bridge(args.ws_port, args.token)
+    except BridgeError:
+        # Most likely `map-mcp serve` owns the port: go through it to the same map.
+        try:
+            bridge = RemoteBridge(args.ws_port, load_token(args.token))
+        except BridgeError as e:
+            print(str(e), file=sys.stderr)
+            return 1
+    else:
+        print(f"waiting up to {args.wait:g}s for your map to connect "
+              "(`map-mcp snippet` prints the code to add)", file=sys.stderr)
     if not _wait_for_map(bridge, args.wait):
         print("no map connected — open your hooked map, then retry", file=sys.stderr)
         return 1
@@ -118,22 +132,29 @@ def build_parser() -> argparse.ArgumentParser:
         prog="map-mcp",
         description="Drive and perceive an existing live MapLibre GL map (agent via MCP, or here).")
     sub = parser.add_subparsers(dest="command", required=True)
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--ws-port", dest="ws_port", type=int, default=8765,
+                        help="bridge port the page connects to (default 8765)")
+    shared.add_argument("--token", help="bridge token (default: MAP_MCP_TOKEN, or the saved one)")
 
-    p_serve = sub.add_parser("serve", help="serve the live map over MCP (for agents)")
+    p_serve = sub.add_parser("serve", parents=[shared], help="serve the live map over MCP (for agents)")
     p_serve.add_argument("--transport", choices=["stdio", "http", "sse"], default="stdio")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8000, help="MCP HTTP/SSE port")
-    p_serve.add_argument("--ws-port", dest="ws_port", type=int, default=8765,
-                         help="bridge WebSocket port the hook connects to")
     p_serve.set_defaults(func=cmd_serve)
 
-    p_call = sub.add_parser("call", help="run one operation against the live map (same ops agents use)")
+    p_call = sub.add_parser("call", parents=[shared], help="run one operation against the live map (same ops agents use)")
     p_call.add_argument("op", choices=list(OP_NAMES))
     p_call.add_argument("--params", help="JSON params, e.g. '{\"point\":[12.5,41.9]}'")
-    p_call.add_argument("--ws-port", dest="ws_port", type=int, default=8765)
     p_call.add_argument("--wait", type=float, default=30.0,
                         help="seconds to wait for the hooked map to connect")
     p_call.set_defaults(func=cmd_call)
+
+    p_snip = sub.add_parser("snippet", parents=[shared],
+                            help="print the code to add to your page, with your token")
+    p_snip.add_argument("--new-token", action="store_true",
+                        help="replace the saved token first (pages using the old one stop working)")
+    p_snip.set_defaults(func=cmd_snippet)
 
     return parser
 

@@ -18,33 +18,49 @@ access, but conversational over MCP instead of written as test code.
 *A [LangChain agent](examples/langchain_agent.py) finds the most-populous visible city and
 navigates to it — perceiving and driving the live map through map-mcp.*
 
-## Install
-
-```
-uvx map-mcp --help          # or: pip install map-mcp
-```
-
 ## Quickstart
 
-1. **Start the bridge + MCP server.** It prints a WebSocket URL and a per-session token.
-   ```
-   map-mcp serve
-   ```
-2. **Add the hook to your MapLibre page** (`map` is your existing `maplibregl.Map`):
+**See it work first** (needs [uv](https://docs.astral.sh/uv/); or `pip install map-mcp` and drop
+the `uvx`). In one terminal:
+
+```
+uvx map-mcp serve
+```
+
+It prints a demo link. Open that in your browser, then in a second terminal:
+
+```
+uvx map-mcp call get_viewport
+uvx map-mcp call set_view --params '{"center":[13.4,52.5],"zoom":5}'
+uvx map-mcp call query_rendered_features --params '{"layers":["cities"]}'
+```
+
+The map in your browser moves, and the last command lists the cities drawn on it. (In Windows
+PowerShell 5, escape the inner quotes: `'{\"zoom\":5}'`.)
+
+**Then use your own map and agent:**
+
+1. **Add the hook to your page**, after your `maplibregl.Map` is created. `uvx map-mcp snippet`
+   prints this with your token filled in:
    ```html
-   <script src="map-mcp-hook.js"></script>
+   <script src="http://127.0.0.1:8765/map-mcp-hook.js"></script>
    <script>
-     mapMcp.register(map, { url: "ws://127.0.0.1:8765", token: "PASTE_TOKEN" });
+     mapMcp.register(map, { url: "ws://127.0.0.1:8765", token: "YOUR_TOKEN" });
    </script>
    ```
-3. **Point your agent at the MCP server** (stdio by default; `--transport http` for HTTP/SSE).
-   Or drive it yourself from the terminal:
+2. **Add map-mcp to your MCP client.** Stop the `serve` from above first; the client starts its own.
+   ```json
+   { "mcpServers": { "map": { "command": "uvx", "args": ["map-mcp", "serve"] } } }
    ```
-   map-mcp call get_viewport
-   map-mcp call query_rendered_features --params '{"point":[12.5,41.9]}'
-   ```
+3. **Open (or reload) your page** and ask the agent what is on the map. `map-mcp call` keeps
+   working beside it, on the same map.
 
-There's a runnable sample app in [`examples/sample_app/`](examples/sample_app/).
+The token stays the same between runs, and the page reconnects by itself when the server restarts.
+
+**If the map doesn't connect:** the script tag loads from the running server, so reload the page if
+it was opened before the server started. Use a page on `localhost`: Chrome asks for permission, or
+refuses, when a public site reaches your machine. One process at a time can run `serve` on a port;
+use `--ws-port` for a second one.
 
 ## Example: a LangChain agent
 
@@ -80,9 +96,10 @@ The agent's MCP tools and the CLI's `call` operations are exactly the same set:
 | `screenshot` | a PNG data URL of the current map* |
 
 Perception returns **structured feature properties** (GeoJSON-shaped) — agents reason over
-properties, not pixels. `screenshot` is optional.
+properties, not pixels. Reads wait for the map to finish redrawing; if it can't (a hidden tab, say),
+the answer carries `"stale": true`. `screenshot` is optional.
 
-\* needs the map created with `preserveDrawingBuffer: true` (see [`hook/snippet.md`](hook/snippet.md)).
+\* needs the map created with `preserveDrawingBuffer: true` (see [hook notes](hook/snippet.md)).
 
 ## How it works
 
@@ -94,10 +111,10 @@ the other can too.
 
 **Security model (local-only).** The bridge binds `127.0.0.1` only, so nothing off your machine
 can reach it. Browsers do *not* apply same-origin policy to WebSocket connections, so the
-**per-session token is the security boundary**: only a page that presents it can drive your map.
-Treat the token like a secret — the convenience `?token=` pattern in the example leaks it via
-browser history and server logs, so for anything sensitive paste the token into the page rather
-than the URL. A hardened Origin allowlist is future work.
+**token is the security boundary**: only a page that presents it can connect. It is generated on first
+use and saved in `~/.map-mcp/token`. Treat it like a password and don't commit it or ship it in a
+deployed page. `map-mcp snippet --new-token` replaces it; `--token` or `MAP_MCP_TOKEN` overrides it.
+A hardened Origin allowlist is future work.
 
 ## Scope (v1)
 

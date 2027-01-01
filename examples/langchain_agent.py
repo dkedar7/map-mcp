@@ -32,13 +32,14 @@ for _s in (sys.stdout, sys.stderr):  # the agent's reply may contain emoji
     except Exception:
         pass
 
+import map_mcp
 from map_mcp.bridge import Bridge
 from map_mcp.coreops import CoreOps
 
 TOKEN = "demo-token-7f3a"
 PORT = 8765
-SAMPLE = (Path(__file__).parent / "sample_app" / "index.html").resolve()
-SAMPLE_URL = f"{SAMPLE.as_uri()}?token={TOKEN}"
+SAMPLE = (Path(map_mcp.__file__).parent / "static" / "demo.html").resolve()
+SAMPLE_URL = f"{SAMPLE.as_uri()}#token={TOKEN}"
 SHOT = os.environ.get("MAPMCP_SHOT", "map-mcp-agent-demo.png")
 MODEL = os.environ.get("OPENROUTER_MODEL", "anthropic/claude-sonnet-4.6")
 RECORD_DIR = os.environ.get("MAPMCP_RECORD_DIR")

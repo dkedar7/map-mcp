@@ -2,8 +2,7 @@
 
 Deterministic parity uses a fake bridge (no browser). A live transport test runs a Python
 WebSocket client as a fake hook against the real bridge (no browser needed; gated on the ws
-lib). The live *browser* drive of the sample app is gated on Playwright and skips cleanly when
-unavailable — that path is exercised on a real machine / via pm-dogfood.
+lib). The live browser drive is in test_quickstart.py.
 """
 
 from __future__ import annotations
@@ -130,20 +129,3 @@ def test_serve_ws_surfaces_port_in_use():
     b2 = Bridge()
     with pytest.raises(BridgeError):
         b2.serve_ws(host="127.0.0.1", port=b1.port, token="t")
-
-
-# --- live browser drive of the sample app (gated; manual / pm-dogfood path) ---
-def _playwright_available() -> bool:
-    try:
-        from playwright.sync_api import sync_playwright  # noqa: F401
-    except Exception:
-        return False
-    return True
-
-
-@pytest.mark.skipif(not _playwright_available(),
-                    reason="playwright+browser not installed (live browser path is manual / pm-dogfood)")
-def test_live_browser_sample_app():
-    # Exercised on a machine with Playwright + a browser: load examples/sample_app, let the
-    # real hook connect to the bridge, and drive it. Skipped by default — see the scenario docstring.
-    pytest.skip("live browser drive is run manually / via pm-dogfood, not in the unit suite")
