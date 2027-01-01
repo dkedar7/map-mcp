@@ -11,7 +11,7 @@
 | Date | Version | Result | Time |
 |---|---|---|---|
 | 2027-01-01 | 0.1.0 (PyPI) | Fail: no hook script in the package; `call` can't run beside `serve`; new token every run | - |
-| 2027-01-01 | 0.2.0 (local wheel) | Pass: own page and demo, MCP client and CLI, server restart | about 1 minute, scripted |
+| 2027-01-01 | 0.2.0 (PyPI) | Pass: own page and demo, MCP client and CLI, server restart | about 1 minute, scripted; not yet timed with a person |
 
 The check is `tests/test_quickstart.py::test_quickstart_in_a_real_browser`, run against an installed
 wheel. Review by 2027-03-31.
@@ -28,7 +28,7 @@ operations through it would remove the bridge and the token.
 
 ## Next steps, in order
 
-1. Repeat the check by hand from PyPI, timing a first-time reader.
+1. Follow the README by hand from PyPI, on Windows PowerShell too, and time it.
 2. Let two MCP clients share one map: a second `serve` should relay as `call` does.
 3. When the newest tab closes, fall back to another connected tab.
 4. Return screenshots as MCP images rather than base64 text, which agents can't see.
